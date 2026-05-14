@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Space Racer</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; }
+  canvas { display: block; }
+  #hud {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: none; color: #00f5ff;
+  }
+  #hud-top {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    padding: 20px 30px;
+  }
+  .hud-panel {
+    background: rgba(0,0,0,0.5); border: 1px solid #00f5ff; border-radius: 4px;
+    padding: 12px 20px; text-shadow: 0 0 10px #00f5ff;
+  }
+  .hud-label { font-size: 11px; opacity: 0.7; letter-spacing: 2px; }
+  .hud-value { font-size: 28px; font-weight: bold; }
+  #speed-bar {
+    width: 120px; height: 6px; background: rgba(0,245,255,0.2);
+    border-radius: 3px; margin-top: 8px; overflow: hidden;
+  }
+  #speed-fill {
+    height: 100%; background: linear-gradient(90deg, #00f5ff, #ff00ff);
+    border-radius: 3px; transition: width 0.1s;
+  }
+  #message {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    text-align: center; font-size: 48px; font-weight: bold; letter-spacing: 4px;
+    text-shadow: 0 0 30px #ff00ff, 0 0 60px #ff00ff;
+    color: #fff; display: none;
+  }
+  #message small { font-size: 20px; display: block; margin-top: 10px; letter-spacing: 2px; }
+  #controls-hint {
+    position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+    font-size: 12px; opacity: 0.5; letter-spacing: 3px;
+  }
+  #next-gate {
+    position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%);
+    font-size: 14px; color: #ff00ff; text-shadow: 0 0 10px #ff00ff;
+    letter-spacing: 2px;
+  }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div id="hud-top">
+    <div class="hud-panel">
+      <div class="hud-label">LAP</div>
+      <div class="hud-value" id="lap">1 / 3</div>
+    </div>
+    <div class="hud-panel">
+      <div class="hud-label">TIME</div>
+      <div class="hud-value" id="time">00:00.00</div>
+    </div>
+    <div class="hud-panel">
+      <div class="hud-label">SPEED</div>
+      <div class="hud-value" id="speed">0</div>
+      <div id="speed-bar"><div id="speed-fill" style="width:0%"></div></div>
+    </div>
+  </div>
+  <div id="next-gate">NEXT GATE: 1 / 6</div>
+  <div id="controls-hint">W A S D — THRUST / BRAKE / STRAFE &nbsp;&nbsp; ARROWS — PITCH / YAW</div>
+</div>
+
+<div id="message"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const COLORS = { CYAN: 0x00f5ff, MAGENTA: 0xff00ff, BLUE: 0x0066ff, ORANGE: 0xff6600 };
+const TRACK_RADIUS = 600;
+const GATE_COUNT = 6;
+const TOTAL_LAPS = 3;
+
+// ─── RENDERER / SCENE ─────────────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setClearColor(0x000008);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000008, 0.0008);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.5, 4000);
+
+// ─── LIGHTING ─────────────────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0x111122, 0.8));
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
+dirLight.position.set(1, 2, 1);
+scene.add(dirLight);
+
+// ─── SHIP ─────────────────────────────────────────────────────────────────────
+function buildShip() {
+  const group = new THREE.Group();
+
+  // Fuselage
+  const bodyGeo = new THREE.ConeGeometry(0.5, 3, 6);
+  bodyGeo.rotateX(Math.PI / 2);
+  const bodyMat = new THREE.MeshPhongMaterial({
+    color: 0x1a1a2e, emissive: COLORS.BLUE, emissiveIntensity: 0.3, shininess: 80
+  });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  group.add(body);
+
+  // Wings
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0); wingShape.lineTo(2.5, -0.5); wingShape.lineTo(2, 0); wingShape.lineTo(0, 0.3);
+  const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: 0.08, bevelEnabled: false });
+  const wingMat = new THREE.MeshPhongMaterial({ color: 0x0a0a1a, emissive: COLORS.CYAN, emissiveIntensity: 0.2 });
+  const wings = new THREE.Mesh(wingGeo, wingMat);
+  wings.rotation.x = Math.PI / 2;
+  wings.position.set(0, 0, 0.5);
+  group.add(wings);
+
+  const wings2 = wings.clone();
+  wings2.scale.y = -1;
+  wings2.position.set(0, 0, 0.5);
+  group.add(wings2);
+
+  // Cockpit glow
+  const cockpitGeo = new THREE.SphereGeometry(0.28, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  const cockpitMat = new THREE.MeshBasicMaterial({ color: COLORS.CYAN, transparent: true, opacity: 0.7 });
+  const cockpit = new THREE.Mesh(cockpitGeo, cockpitMat);
+  cockpit.rotation.x = -Math.PI / 2;
+  cockpit.position.set(0, 0.15, -0.6);
+  group.add(cockpit);
+
+  // Engine glow
+  const engGeo = new THREE.CylinderGeometry(0.25, 0.35, 0.4, 8);
+  engGeo.rotateX(Math.PI / 2);
+  const engMat = new THREE.MeshBasicMaterial({ color: COLORS.MAGENTA, transparent: true, opacity: 0.9 });
+  const eng = new THREE.Mesh(engGeo, engMat);
+  eng.position.set(0, 0, 1.6);
+  group.add(eng);
+
+  return group;
+}
+
+const ship = buildShip();
+scene.add(ship);
+
+// ─── SHIP PHYSICS ─────────────────────────────────────────────────────────────
+const shipState = {
+  pos: new THREE.Vector3(TRACK_RADIUS, 0, 0),
+  vel: new THREE.Vector3(),
+  heading: 0,          // Y rotation in radians
+  pitch: 0,            // X rotation
+  roll: 0,             // Z rotation (visual banking)
+  speed: 0,
+  maxSpeed: 180,
+  accel: 90,
+  decel: 50,
+  brakeForce: 120,
+  turnSpeed: 1.8,
+  pitchSpeed: 1.2,
+  banking: 0,
+  thrustInput: 0,
+  lateralInput: 0,
+  forwardInput: 0,
+};
+
+// ─── CAMERA ───────────────────────────────────────────────────────────────────
+const camOffset = new THREE.Vector3(0, 2.5, 10);
+const camLookOffset = new THREE.Vector3(0, 0, -15);
+let camPos = new THREE.Vector3();
+let camLook = new THREE.Vector3();
+
+// ─── STARFIELD ────────────────────────────────────────────────────────────────
+function createStarfield() {
+  const count = 8000;
+  const geo = new THREE.BufferGeometry();
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const sizes = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    const r = 1500 + Math.random() * 2000;
+    positions[i*3]   = r * Math.sin(phi) * Math.cos(theta);
+    positions[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+    positions[i*3+2] = r * Math.cos(phi);
+
+    const hue = Math.random();
+    if (hue < 0.1) { colors[i*3]=0.8; colors[i*3+1]=0; colors[i*3+2]=1; }       // magenta
+    else if (hue < 0.2) { colors[i*3]=0; colors[i*3+1]=0.8; colors[i*3+2]=1; }   // cyan
+    else if (hue < 0.3) { colors[i*3]=0.2; colors[i*3+1]=0.4; colors[i*3+2]=1; } // blue
+    else { colors[i*3]=1; colors[i*3+1]=1; colors[i*3+2]=1; }
+
+    sizes[i] = 0.5 + Math.random() * 2.5;
+  }
+
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+  const mat = new THREE.PointsMaterial({
+    size: 2, vertexColors: true, transparent: true, opacity: 0.9,
+    sizeAttenuation: false
+  });
+  return new THREE.Points(geo, mat);
+}
+
+scene.add(createStarfield());
+
+// ─── NEBULA BACKGROUNDS ───────────────────────────────────────────────────────
+function createNebula() {
+  const geo = new THREE.SphereGeometry(1800, 16, 16);
+  const mat = new THREE.MeshBasicMaterial({
+    color: COLORS.MAGENTA, transparent: true, opacity: 0.04,
+    side: THREE.BackSide
+  });
+  const neb1 = new THREE.Mesh(geo, mat);
+  neb1.rotation.set(Math.random(), Math.random(), Math.random());
+  scene.add(neb1);
+
+  const mat2 = new THREE.MeshBasicMaterial({
+    color: COLORS.BLUE, transparent: true, opacity: 0.04,
+    side: THREE.BackSide
+  });
+  const neb2 = new THREE.Mesh(geo, mat2);
+  neb2.rotation.set(Math.random(), Math.random(), Math.random());
+  neb2.scale.set(1.5, 1.5, 1.5);
+  scene.add(neb2);
+}
+createNebula();
+
+// ─── ASTEROIDS ────────────────────────────────────────────────────────────────
+const asteroids = [];
+function createAsteroid(pos) {
+  const detail = Math.floor(Math.random() * 2) + 1;
+  const geo = new THREE.IcosahedronGeometry(5 + Math.random() * 15, detail);
+  const mat = new THREE.MeshPhongMaterial({
+    color: 0x222233, shininess: 10, flatShading: true,
+    emissive: 0x050510
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.copy(pos);
+  mesh.rotation.set(Math.random()*6, Math.random()*6, Math.random()*6);
+
+  // Glow edge
+  const edges = new THREE.EdgesGeometry(geo);
+  const lineMat = new THREE.LineBasicMaterial({ color: COLORS.ORANGE, transparent: true, opacity: 0.4 });
+  const lines = new THREE.LineSegments(edges, lineMat);
+  mesh.add(lines);
+
+  scene.add(mesh);
+
+  // Random spin
+  mesh.userData.rotVel = new THREE.Vector3(
+    (Math.random()-0.5)*0.01,
+    (Math.random()-0.5)*0.01,
+    (Math.random()-0.5)*0.01
+  );
+
+  asteroids.push(mesh);
+  return mesh;
+}
+
+// Scatter asteroids inside and around track
+const asteroidFieldCenter = new THREE.Vector3(TRACK_RADIUS * 0.3, 0, 0);
+for (let i = 0; i < 120; i++) {
+  const angle = Math.random() * Math.PI * 2;
+  const r = 50 + Math.random() * 400;
+  const y = (Math.random() - 0.5) * 200;
+  createAsteroid(new THREE.Vector3(
+    Math.cos(angle) * r + asteroidFieldCenter.x,
+    y,
+    Math.sin(angle) * r
+  ));
+}
+
+// ─── GATES ────────────────────────────────────────────────────────────────────
+const gates = [];
+const gatePositions = [];
+for (let i = 0; i < GATE_COUNT; i++) {
+  const angle = (i / GATE_COUNT) * Math.PI * 2;
+  gatePositions.push(new THREE.Vector3(
+    Math.cos(angle) * TRACK_RADIUS,
+    0,
+    Math.sin(angle) * TRACK_RADIUS
+  ));
+}
+
+function createGate(pos, index) {
+  const group = new THREE.Group();
+  group.position.copy(pos);
+
+  // Outer ring (torus)
+  const torusGeo = new THREE.TorusGeometry(22, 0.8, 8, 32);
+  const torusMat = new THREE.MeshBasicMaterial({
+    color: index === 0 ? COLORS.MAGENTA : COLORS.CYAN,
+    transparent: true, opacity: 0.85
+  });
+  const torus = new THREE.Mesh(torusGeo, torusMat);
+  torus.rotation.y = Math.PI / 2;
+  group.add(torus);
+
+  // Inner glow ring
+  const innerGeo = new THREE.TorusGeometry(20, 0.3, 8, 32);
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: COLORS.MAGENTA, transparent: true, opacity: 0.4
+  });
+  const inner = new THREE.Mesh(innerGeo, innerMat);
+  inner.rotation.y = Math.PI / 2;
+  group.add(inner);
+
+  // Gate number sprite (plane with canvas texture)
+  const canvas = document.createElement('canvas');
+  canvas.width = 128; canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'transparent';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.font = 'bold 80px Courier New';
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(index + 1), 64, 64);
+  const tex = new THREE.CanvasTexture(canvas);
+  const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+  const sprite = new THREE.Sprite(spriteMat);
+  sprite.scale.set(8, 8, 1);
+  sprite.position.set(0, 14, 0);
+  group.add(sprite);
+
+  // Glow point light
+  const light = new THREE.PointLight(index === 0 ? COLORS.MAGENTA : COLORS.CYAN, 2, 60);
+  group.add(light);
+
+  // Outer glow shell
+  const shellGeo = new THREE.TorusGeometry(22, 2.5, 8, 32);
+  const shellMat = new THREE.MeshBasicMaterial({
+    color: index === 0 ? COLORS.MAGENTA : COLORS.CYAN,
+    transparent: true, opacity: 0.1, side: THREE.DoubleSide
+  });
+  const shell = new THREE.Mesh(shellGeo, shellMat);
+  shell.rotation.y = Math.PI / 2;
+  group.add(shell);
+
+  scene.add(group);
+
+  return { group, pos, index, passed: false };
+}
+
+gatePositions.forEach((pos, i) => gates.push(createGate(pos, i)));
+
+// ─── TRACK MARKERS (subtle floor rings) ───────────────────────────────────────
+function createTrackRing(radius) {
+  const geo = new THREE.TorusGeometry(radius, 0.3, 4, 60);
+  const mat = new THREE.MeshBasicMaterial({
+    color: COLORS.BLUE, transparent: true, opacity: 0.12
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.x = Math.PI / 2;
+  scene.add(mesh);
+  return mesh;
+}
+createTrackRing(TRACK_RADIUS);
+createTrackRing(TRACK_RADIUS * 0.6);
+
+// ─── SHIP TRAIL ───────────────────────────────────────────────────────────────
+const trailLength = 40;
+const trailPositions = new Float32Array(trailLength * 3);
+const trailColors = new Float32Array(trailLength * 3);
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+trailGeo.setAttribute('color', new THREE.BufferAttribute(trailColors, 3));
+const trailMat = new THREE.PointsMaterial({
+  size: 2.5, vertexColors: true, transparent: true, opacity: 0.6, sizeAttenuation: true
+});
+const trail = new THREE.Points(trailGeo, trailMat);
+scene.add(trail);
+const trailHistory = [];
+
+function updateTrail() {
+  trailHistory.unshift(shipState.pos.clone());
+  if (trailHistory.length > trailLength) trailHistory.pop();
+
+  for (let i = 0; i < trailLength; i++) {
+    const t = i < trailHistory.length ? trailHistory[i] : shipState.pos;
+    trailPositions[i*3]   = t.x;
+    trailPositions[i*3+1] = t.y;
+    trailPositions[i*3+2] = t.z;
+
+    const f = 1 - i / trailLength;
+    trailColors[i*3]   = f * 1;
+    trailColors[i*3+1] = f * 0;
+    trailColors[i*3+2] = f * 1;
+  }
+  trailGeo.attributes.position.needsUpdate = true;
+  trailGeo.attributes.color.needsUpdate = true;
+}
+
+// ─── INPUT ────────────────────────────────────────────────────────────────────
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.code] = true; e.preventDefault(); });
+window.addEventListener('keyup',   e => { keys[e.code] = false; });
+
+// ─── GAME STATE ───────────────────────────────────────────────────────────────
+let gameState = 'countdown'; // countdown, racing, finished
+let raceTime = 0;
+let lapCount = 1;
+let nextGateIndex = 0;
+let countdownTimer = 3;
+let finalTime = 0;
+
+const messageEl = document.getElementById('message');
+const lapEl     = document.getElementById('lap');
+const timeEl    = document.getElementById('time');
+const speedEl   = document.getElementById('speed');
+const speedFill = document.getElementById('speed-fill');
+const nextGateEl = document.getElementById('next-gate');
+
+function showMessage(text, sub, duration) {
+  messageEl.innerHTML = text + (sub ? `<small>${sub}</small>` : '');
+  messageEl.style.display = 'block';
+  if (duration) {
+    setTimeout(() => { messageEl.style.display = 'none'; }, duration);
+  }
+}
+function hideMessage() { messageEl.style.display = 'none'; }
+
+// ─── GATE DETECTION ───────────────────────────────────────────────────────────
+function checkGate(gate) {
+  const dx = shipState.pos.x - gate.pos.x;
+  const dz = shipState.pos.z - gate.pos.z;
+  const dist = Math.sqrt(dx * dx + dz * dz);
+  return dist < 26;
+}
+
+// ─── PHYSICS UPDATE ───────────────────────────────────────────────────────────
+function updatePhysics(dt) {
+  if (gameState !== 'racing') return;
+
+  const s = shipState;
+
+  // Input
+  let thrust = 0, brake = 0, yawLeft = 0, yawRight = 0, pitchUp = 0, pitchDown = 0, strafeL = 0, strafeR = 0;
+
+  if (keys['KeyW'] || keys['ArrowUp'])    thrust = 1;
+  if (keys['KeyS'] || keys['ArrowDown'])  brake = 1;
+  if (keys['KeyA'])                        strafeL = 1;
+  if (keys['KeyD'])                        strafeR = 1;
+  if (keys['ArrowLeft'])                  yawLeft = 1;
+  if (keys['ArrowRight'])                 yawRight = 1;
+  if (keys['ArrowUp'] && !keys['KeyW'])   pitchUp = 1;
+  if (keys['ArrowDown'] && !keys['KeyS']) pitchDown = 1;
+
+  // Yaw
+  s.heading += (yawRight - yawLeft) * s.turnSpeed * dt;
+
+  // Pitch
+  s.pitch += (pitchDown - pitchUp) * s.pitchSpeed * dt;
+  s.pitch = Math.max(-1.2, Math.min(1.2, s.pitch));
+
+  // Thrust / brake
+  if (thrust) {
+    s.speed = Math.min(s.maxSpeed, s.speed + s.accel * dt);
+  } else if (brake) {
+    s.speed = Math.max(-s.maxSpeed * 0.3, s.speed - s.brakeForce * dt);
+  } else {
+    s.speed *= Math.pow(0.985, dt * 60);
+    if (Math.abs(s.speed) < 0.5) s.speed = 0;
+  }
+
+  // Strafe
+  const strafe = (strafeR - strafeL) * s.maxSpeed * 0.5;
+  const strafeVel = strafe * Math.cos(s.heading);
+
+  // Direction vectors
+  const fwdX = -Math.sin(s.heading);
+  const fwdZ = -Math.cos(s.heading);
+  const rightX = Math.cos(s.heading);
+  const rightZ = -Math.sin(s.heading);
+
+  // Velocity
+  s.vel.x = fwdX * s.speed + rightX * strafe;
+  s.vel.z = fwdZ * s.speed + rightZ * strafe;
+
+  // Move
+  s.pos.x += s.vel.x * dt;
+  s.pos.z += s.vel.z * dt;
+  s.pos.y += s.pitch * 30 * dt;
+  s.pos.y *= 0.97; // dampen vertical
+
+  // Clamp altitude
+  s.pos.y = Math.max(-80, Math.min(80, s.pos.y));
+
+  // Banking
+  const targetBanking = (yawRight - yawLeft) * 0.7 + (strafeR - strafeL) * 0.3;
+  s.banking += (targetBanking - s.banking) * 5 * dt;
+
+  // Update ship mesh
+  ship.position.copy(s.pos);
+  ship.rotation.order = 'YXZ';
+  ship.rotation.y = s.heading + Math.PI;
+  ship.rotation.x = s.pitch * 0.5;
+  ship.rotation.z = s.banking;
+
+  // Engine glow based on thrust
+  const engGlow = thrust ? 1.0 : 0.3 + s.speed / s.maxSpeed * 0.4;
+  ship.children[4].material.opacity = engGlow; // engine
+
+  // Collision with asteroids
+  asteroids.forEach(ast => {
+    const d = s.pos.distanceTo(ast.position);
+    const rad = 10 + ast.geometry.parameters.radius * 0.5 || 15;
+    if (d < rad) {
+      // Bounce
+      const push = ast.position.clone().sub(s.pos).normalize();
+      s.pos.sub(push.multiplyScalar(rad - d + 1));
+      s.speed *= 0.6;
+    }
+    // Spin
+    ast.rotation.x += ast.userData.rotVel.x;
+    ast.rotation.y += ast.userData.rotVel.y;
+    ast.rotation.z += ast.userData.rotVel.z;
+  });
+
+  // Gate detection
+  const targetGate = gates[nextGateIndex];
+  if (checkGate(targetGate)) {
+    if (nextGateIndex === 0 && targetGate.passed) {
+      // Completed a lap
+      lapCount++;
+      if (lapCount > TOTAL_LAPS) {
+        gameState = 'finished';
+        finalTime = raceTime;
+        showMessage('RACE COMPLETE!', formatTime(finalTime));
+      } else {
+        lapCount = Math.min(lapCount, TOTAL_LAPS);
+      }
+      gates.forEach(g => g.passed = false);
+      nextGateIndex = 0;
+    } else if (!targetGate.passed) {
+      targetGate.passed = true;
+      // Pulse gate
+      gsapLikePulse(targetGate.group);
+      if (nextGateIndex < GATE_COUNT - 1) {
+        nextGateIndex++;
+      } else {
+        // Last gate — next is lap gate
+        nextGateIndex = 0;
+      }
+    }
+  }
+
+  nextGateEl.textContent = `NEXT GATE: ${nextGateIndex + 1} / ${GATE_COUNT}`;
+}
+
+function gsapLikePulse(obj) {
+  let t = 0;
+  const origScale = 1;
+  const animate = () => {
+    t += 0.05;
+    const s = 1 + Math.sin(t * 10) * 0.1 * Math.exp(-t * 3);
+    obj.scale.set(s, s, s);
+    if (t < 1) requestAnimationFrame(animate);
+    else obj.scale.set(1, 1, 1);
+  };
+  animate();
+}
+
+// ─── CAMERA UPDATE ────────────────────────────────────────────────────────────
+function updateCamera(dt) {
+  const s = shipState;
+
+  // Offset behind and above ship, rotated by heading
+  const behindX = Math.sin(s.heading) * camOffset.z;
+  const behindZ = Math.cos(s.heading) * camOffset.z;
+
+  const targetPos = new THREE.Vector3(
+    s.pos.x + behindX,
+    s.pos.y + camOffset.y,
+    s.pos.z + behindZ
+  );
+
+  // Smooth follow
+  camPos.lerp(targetPos, Math.min(1, 5 * dt));
+  camera.position.copy(camPos);
+
+  // Look at ship ahead
+  const lookX = -Math.sin(s.heading) * 15;
+  const lookZ = -Math.cos(s.heading) * 15;
+  const targetLook = new THREE.Vector3(s.pos.x + lookX, s.pos.y, s.pos.z + lookZ);
+  camLook.lerp(targetLook, Math.min(1, 8 * dt));
+  camera.lookAt(camLook);
+}
+
+// ─── HUD ──────────────────────────────────────────────────────────────────────
+function formatTime(t) {
+  const mins = Math.floor(t / 60);
+  const secs = Math.floor(t % 60);
+  const ms = Math.floor((t % 1) * 100);
+  return `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}.${String(ms).padStart(2,'0')}`;
+}
+
+function updateHUD() {
+  lapEl.textContent = `${lapCount} / ${TOTAL_LAPS}`;
+  timeEl.textContent = formatTime(raceTime);
+  const spd = Math.abs(Math.round(shipState.speed));
+  speedEl.textContent = spd;
+  speedFill.style.width = (spd / shipState.maxSpeed * 100) + '%';
+}
+
+// ─── COUNTDOWN ────────────────────────────────────────────────────────────────
+function updateCountdown(dt) {
+  countdownTimer -= dt;
+  if (countdownTimer <= 0) {
+    gameState = 'racing';
+    hideMessage();
+  } else {
+    const n = Math.ceil(countdownTimer);
+    showMessage(n > 0 ? n : 'GO!', '3-LAP RACE');
+  }
+}
+
+// ─── LOOP ─────────────────────────────────────────────────────────────────────
+let lastTime = 0;
+function animate(time) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
+
+  if (gameState === 'countdown') {
+    updateCountdown(dt);
+  } else if (gameState === 'racing') {
+    raceTime += dt;
+    updatePhysics(dt);
+  }
+
+  updateCamera(dt);
+  updateTrail();
+  updateHUD();
+  renderer.render(scene, camera);
+}
+
+// Init camera
+camPos.copy(shipState.pos).add(new THREE.Vector3(0, 5, 15));
+camLook.copy(shipState.pos);
+camera.position.copy(camPos);
+camera.lookAt(camLook);
+
+// Start
+showMessage('3', '3-LAP RACE');
+animate(0);
+
+// Resize
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
